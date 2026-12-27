@@ -1,0 +1,154 @@
+name: Build Nursultan Client
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Prepare source
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Support either an already-extracted source folder or a source zip in repo root.
+          if [ -d "Nursultan1.21.11SRC" ]; then
+            echo "Source folder already present."
+          else
+            # Prefer the fixed zip if present.
+            ZIP=""
+            if ls -1 *Fixed*.zip >/dev/null 2>&1; then
+              ZIP="$(ls -1 *Fixed*.zip | head -n 1)"
+            else
+              ZIP="$(ls -1 *.zip 2>/dev/null | head -n 1 || true)"
+            fi
+            if [ -z "$ZIP" ]; then
+              echo "No source zip/folder found in repository root." >&2
+              exit 1
+            fi
+            echo "Using source zip: $ZIP"
+            unzip -q "$ZIP" -d extracted
+            # Find the folder that contains Derle.java
+            SRC_DIR="$(find extracted -maxdepth 3 -name Derle.java -printf '%h\n' | head -n 1)"
+            if [ -z "$SRC_DIR" ]; then
+              echo "Could not find Derle.java inside zip." >&2
+              exit 1
+            fi
+            rm -rf Nursultan1.21.11SRC
+            mv "$SRC_DIR" Nursultan1.21.11SRC
+          fi
+          ls -la Nursultan1.21.11SRC | head -n 30
+
+      - name: Download build libraries (Maven)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p Nursultan/data/1.21.11/libraries
+          cd Nursultan/data/1.21.11/libraries
+
+          # Derle.java compiles src against lib/minecraft-1.21.11.jar + all jars in this folder.
+          # These are standard MC/Fabric/LWJGL deps needed by the source imports.
+          cat > /tmp/deps.txt << 'EOF'
+          https://repo1.maven.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar
+          https://repo1.maven.org/maven2/org/ow2/asm/asm-tree/9.7.1/asm-tree-9.7.1.jar
+          https://repo1.maven.org/maven2/org/ow2/asm/asm-commons/9.7.1/asm-commons-9.7.1.jar
+          https://repo1.maven.org/maven2/org/ow2/asm/asm-util/9.7.1/asm-util-9.7.1.jar
+          https://repo1.maven.org/maven2/org/ow2/asm/asm-analysis/9.7.1/asm-analysis-9.7.1.jar
+          https://repo1.maven.org/maven2/com/google/code/gson/gson/2.11.0/gson-2.11.0.jar
+          https://repo1.maven.org/maven2/com/google/guava/guava/33.3.1-jre/guava-33.3.1-jre.jar
+          https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar
+          https://repo1.maven.org/maven2/it/unimi/dsi/fastutil/8.5.15/fastutil-8.5.15.jar
+          https://repo1.maven.org/maven2/org/apache/logging/log4j/log4j-api/2.24.1/log4j-api-2.24.1.jar
+          https://repo1.maven.org/maven2/org/apache/logging/log4j/log4j-core/2.24.1/log4j-core-2.24.1.jar
+          https://repo1.maven.org/maven2/org/slf4j/slf4j-api/2.0.16/slf4j-api-2.0.16.jar
+          https://repo1.maven.org/maven2/org/joml/joml/1.10.8/joml-1.10.8.jar
+          https://repo1.maven.org/maven2/io/netty/netty-all/4.1.115.Final/netty-all-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-buffer/4.1.115.Final/netty-buffer-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-common/4.1.115.Final/netty-common-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-transport/4.1.115.Final/netty-transport-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-handler/4.1.115.Final/netty-handler-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-codec/4.1.115.Final/netty-codec-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/io/netty/netty-resolver/4.1.115.Final/netty-resolver-4.1.115.Final.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-glfw/3.3.3/lwjgl-glfw-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/3.3.3/lwjgl-opengl-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-stb/3.3.3/lwjgl-stb-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-openal/3.3.3/lwjgl-openal-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-jemalloc/3.3.3/lwjgl-jemalloc-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-nanovg/3.3.3/lwjgl-nanovg-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-msdfgen/3.3.3/lwjgl-msdfgen-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-tinyfd/3.3.3/lwjgl-tinyfd-3.3.3.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-glfw/3.3.3/lwjgl-glfw-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/3.3.3/lwjgl-opengl-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-stb/3.3.3/lwjgl-stb-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-openal/3.3.3/lwjgl-openal-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-jemalloc/3.3.3/lwjgl-jemalloc-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-nanovg/3.3.3/lwjgl-nanovg-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-msdfgen/3.3.3/lwjgl-msdfgen-3.3.3-natives-linux.jar
+          https://repo1.maven.org/maven2/org/lwjgl/lwjgl-tinyfd/3.3.3/lwjgl-tinyfd-3.3.3-natives-linux.jar
+          https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.16.9/fabric-loader-0.16.9.jar
+          https://maven.fabricmc.net/net/fabricmc/sponge-mixin/0.15.4+mixin.0.8.7/sponge-mixin-0.15.4+mixin.0.8.7.jar
+          https://maven.fabricmc.net/net/fabricmc/access-widener/2.1.0/access-widener-2.1.0.jar
+          https://maven.fabricmc.net/net/fabricmc/tiny-mappings-parser/0.3.0+build.17/tiny-mappings-parser-0.3.0+build.17.jar
+          https://maven.fabricmc.net/net/fabricmc/intermediary/1.21.4/intermediary-1.21.4.jar
+          https://libraries.minecraft.net/com/mojang/brigadier/1.3.10/brigadier-1.3.10.jar
+          https://libraries.minecraft.net/com/mojang/authlib/6.0.57/authlib-6.0.57.jar
+          https://libraries.minecraft.net/com/mojang/logging/1.5.10/logging-1.5.10.jar
+          https://libraries.minecraft.net/com/mojang/datafixerupper/8.0.16/datafixerupper-8.0.16.jar
+          https://repo1.maven.org/maven2/org/locationtech/jts/jts-core/1.20.0/jts-core-1.20.0.jar
+          https://repo1.maven.org/maven2/commons-io/commons-io/2.17.0/commons-io-2.17.0.jar
+          https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.17.0/commons-lang3-3.17.0.jar
+          https://repo1.maven.org/maven2/org/apache/commons/commons-compress/1.27.1/commons-compress-1.27.1.jar
+          https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar
+          https://repo1.maven.org/maven2/net/java/dev/jna/jna-platform/5.15.0/jna-platform-5.15.0.jar
+          https://repo1.maven.org/maven2/com/github/oshi/oshi-core/6.6.5/oshi-core-6.6.5.jar
+          EOF
+
+          echo "Downloading libraries..."
+          # download; don't fail the whole job on a single missing optional dep
+          while IFS= read -r url; do
+            url="$(echo "$url" | xargs)"
+            [ -z "$url" ] && continue
+            file="$(basename "$url")"
+            echo "GET $file"
+            curl -fsSL --retry 3 -o "$file" "$url" || echo "WARN: failed to download $url"
+          done < /tmp/deps.txt
+
+          echo "Library count: $(ls -1 *.jar 2>/dev/null | wc -l)"
+
+      - name: Build (Derle.java)
+        shell: bash
+        working-directory: Nursultan1.21.11SRC
+        run: |
+          set -euo pipefail
+          java -version
+          javac -version
+          # Derle.java expects: ../Nursultan/data/1.21.11/libraries and ./lib/minecraft-1.21.11.jar
+          # We created ../Nursultan/... in the workspace root above.
+          java -Xmx2g Derle.java
+
+          echo "=== build outputs ==="
+          ls -lah build || true
+
+      - name: Upload JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: NursultanClient-1.21.11
+          path: |
+            Nursultan1.21.11SRC/build/NursultanClient.jar
+            Nursultan1.21.11SRC/build/*.jar
+          if-no-files-found: error
